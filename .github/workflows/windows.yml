@@ -1,0 +1,61 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: windows-rust-${{ hashFiles('src-tauri/Cargo.toml') }}-${{ github.run_id }}
+          restore-keys: windows-rust-${{ hashFiles('src-tauri/Cargo.toml') }}-
+          save-always: true
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --release --manifest-path src-tauri/Cargo.toml
+      - run: npx --yes --package @tauri-apps/cli@2 tauri build --bundles nsis
+      - name: Launch WebView and round-trip the first workbook
+        run: |
+          $exe = 'src-tauri/target/release/chener-studio.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -PassThru -WindowStyle Hidden
+          if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'Editor did not initialize' }
+          if ($p.ExitCode -ne 0) { throw "Startup failed: $($p.ExitCode)" }
+          New-Item -ItemType Directory release
+          Copy-Item $exe release/ChenER-Studio-Rust-1.0.0.exe
+          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe release/ChenER-Studio-Rust-Setup-1.0.0.exe
+          Copy-Item src-tauri/Cargo.lock release/Cargo.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: release/
+          if-no-files-found: error
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.0 *.exe Cargo.lock --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ChenER Studio Rust 1.0.0" --notes "Windows x64. Choose Setup to install or the other EXE to launch directly with WebView2 installed. Unsigned. The Rust edition saves workbooks separately from Electron. Cargo.lock records the Rust build dependencies."
+
